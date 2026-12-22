@@ -5,8 +5,11 @@ Les tâches sont enregistrées dans un fichier JSON (taches.json par défaut).
 Exemples :
     python src/taches.py ajouter "Réviser les maths" --priorite haute --echeance 2026-12-30
     python src/taches.py lister
+    python src/taches.py lister --toutes
     python src/taches.py terminer 2
     python src/taches.py supprimer 3
+    python src/taches.py chercher maths
+    python src/taches.py stats
 """
 
 import argparse
@@ -18,6 +21,8 @@ from datetime import date
 FICHIER_DEFAUT = "taches.json"
 PRIORITES = ["basse", "normale", "haute"]
 
+
+# --- Sauvegarde -------------------------------------------------------------
 
 def charger(chemin):
     """Lit les tâches depuis le fichier JSON. Retourne [] si le fichier n'existe pas."""
@@ -35,6 +40,8 @@ def sauvegarder(taches, chemin):
     with open(chemin, "w", encoding="utf-8") as f:
         json.dump(taches, f, ensure_ascii=False, indent=2)
 
+
+# --- Logique ----------------------------------------------------------------
 
 def prochain_id(taches):
     return max((t["id"] for t in taches), default=0) + 1
@@ -79,32 +86,85 @@ def supprimer(taches, identifiant):
     return t
 
 
+def trier(taches):
+    """Non faites d'abord, puis priorité haute avant basse, puis échéance la plus proche."""
+    def cle(t):
+        return (
+            t["faite"],
+            -PRIORITES.index(t["priorite"]),
+            t["echeance"] or "9999-12-31",
+            t["id"],
+        )
+    return sorted(taches, key=cle)
+
+
+def chercher(taches, mot):
+    mot = mot.lower()
+    return [t for t in taches if mot in t["titre"].lower()]
+
+
+def stats(taches, aujourd_hui=None):
+    aujourd_hui = aujourd_hui or date.today().isoformat()
+    total = len(taches)
+    faites = sum(t["faite"] for t in taches)
+    en_retard = sum(
+        1 for t in taches if not t["faite"] and t["echeance"] and t["echeance"] < aujourd_hui
+    )
+    return {"total": total, "faites": faites, "restantes": total - faites, "en_retard": en_retard}
+
+
+# --- Affichage --------------------------------------------------------------
+
+SYMBOLES = {"haute": "!!!", "normale": " ! ", "basse": "   "}
+
+
+def formater(t, aujourd_hui=None):
+    aujourd_hui = aujourd_hui or date.today().isoformat()
+    case = "[x]" if t["faite"] else "[ ]"
+    ligne = f"{t['id']:>3}. {case} {SYMBOLES[t['priorite']]} {t['titre']}"
+    if t["echeance"]:
+        ligne += f"  (pour le {t['echeance']})"
+        if not t["faite"] and t["echeance"] < aujourd_hui:
+            ligne += "  EN RETARD"
+    return ligne
+
+
 def afficher(taches):
     if not taches:
         print("Aucune tâche.")
         return
-    for t in taches:
-        case = "[x]" if t["faite"] else "[ ]"
-        ligne = f"{t['id']:>3}. {case} {t['titre']} ({t['priorite']})"
-        if t["echeance"]:
-            ligne += f"  pour le {t['echeance']}"
-        print(ligne)
+    for t in trier(taches):
+        print(formater(t))
 
 
-def main(argv=None):
+# --- Ligne de commande ------------------------------------------------------
+
+def construire_parser():
     p = argparse.ArgumentParser(description="Gestionnaire de tâches en ligne de commande")
-    p.add_argument("--fichier", default=FICHIER_DEFAUT)
+    p.add_argument("--fichier", default=FICHIER_DEFAUT, help="fichier JSON des tâches")
     sous = p.add_subparsers(dest="commande", required=True)
+
     a = sous.add_parser("ajouter", help="ajouter une tâche")
     a.add_argument("titre")
     a.add_argument("--priorite", choices=PRIORITES, default="normale")
     a.add_argument("--echeance", help="date au format AAAA-MM-JJ")
-    sous.add_parser("lister", help="lister les tâches")
+
+    l = sous.add_parser("lister", help="lister les tâches")
+    l.add_argument("--toutes", action="store_true", help="inclure les tâches terminées")
+
     for nom, aide in (("terminer", "marquer une tâche comme faite"), ("supprimer", "supprimer une tâche")):
         s = sous.add_parser(nom, help=aide)
         s.add_argument("id", type=int)
-    args = p.parse_args(argv)
 
+    c = sous.add_parser("chercher", help="chercher un mot dans les titres")
+    c.add_argument("mot")
+
+    sous.add_parser("stats", help="afficher un résumé")
+    return p
+
+
+def main(argv=None):
+    args = construire_parser().parse_args(argv)
     taches = charger(args.fichier)
     try:
         if args.commande == "ajouter":
@@ -112,7 +172,8 @@ def main(argv=None):
             sauvegarder(taches, args.fichier)
             print(f"Tâche {t['id']} ajoutée : {t['titre']}")
         elif args.commande == "lister":
-            afficher(taches)
+            visibles = taches if args.toutes else [t for t in taches if not t["faite"]]
+            afficher(visibles)
         elif args.commande == "terminer":
             t = terminer(taches, args.id)
             sauvegarder(taches, args.fichier)
@@ -121,6 +182,12 @@ def main(argv=None):
             t = supprimer(taches, args.id)
             sauvegarder(taches, args.fichier)
             print(f"Tâche {t['id']} supprimée : {t['titre']}")
+        elif args.commande == "chercher":
+            afficher(chercher(taches, args.mot))
+        elif args.commande == "stats":
+            s = stats(taches)
+            print(f"{s['total']} tâche(s) : {s['faites']} faite(s), {s['restantes']} restante(s), "
+                  f"{s['en_retard']} en retard.")
     except (KeyError, ValueError) as e:
         print("Erreur :", e.args[0] if e.args else e, file=sys.stderr)
         return 1
